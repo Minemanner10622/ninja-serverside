@@ -1,7 +1,6 @@
 {
-  "name": "delta-bridge",
+  "name": "delta-print-bridge",
   "version": "1.0.0",
-  "description": "A cloud bridge for Delta Executor",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"
