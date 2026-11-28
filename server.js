@@ -7,62 +7,71 @@ const app = express();
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server });
 
-// Serve the static UI from the 'public' folder
+// Serve the UI
 app.use(express.static(path.join(__dirname, 'public')));
 
-// Store connected clients
-const clients = new Set();
+let executorClient = null;
+let pendingCode = null;
 
 wss.on('connection', (ws) => {
-    clients.add(ws);
-    console.log('New client connected. Total:', clients.size);
-
+    // We assume the first client that connects and identifies as 'executor' is our target
+    // The browser will send { type: 'browser' }, the executor will send { type: 'executor' }
+    
     ws.on('message', (data) => {
-        let message;
-        try {
-            message = JSON.parse(data);
-        } catch (e) {
-            return;
-        }
+        const msg = JSON.parse(data);
 
-        // Case 1: Browser is sending code to execute
-        if (message.type === 'execute_code') {
-            // Forward to all other connected clients (i.e., the executors)
-            const payload = JSON.stringify({ type: 'run', code: message.code });
-            for (const client of clients) {
-                if (client !== ws && client.readyState === WebSocket.OPEN) {
-                    client.send(payload);
+        // Handle Browser Messages
+        if (msg.type === 'browser') {
+            // The browser is connected, we can now send UI updates if needed
+            ws.send(JSON.stringify({ type: 'status', data: 'Browser connected' }));
+            
+            // If code is sent from browser
+            if (msg.action === 'send_code') {
+                const code = msg.code;
+                if (executorClient && executorClient.readyState === WebSocket.OPEN) {
+                    // Executor is online, send immediately
+                    executorClient.send(JSON.stringify({ type: 'run', code: code }));
+                    ws.send(JSON.stringify({ type: 'status', data: 'Code sent to executor' }));
+                } else {
+                    // Executor is offline, store it
+                    pendingCode = code;
+                    ws.send(JSON.stringify({ type: 'status', data: 'Code queued. Waiting for executor...' }));
                 }
             }
-            // Confirm back to the browser
-            ws.send(JSON.stringify({ type: 'confirm', data: 'Code dispatched.' }));
         }
 
-        // Case 2: Executor is sending output back
-        if (message.type === 'executor_output') {
-            // Broadcast output to all connected browsers
-            const payload = JSON.stringify({ type: 'log', data: message.data });
-            for (const client of clients) {
-                if (client !== ws && client.readyState === WebSocket.OPEN) {
-                    client.send(payload);
+        // Handle Executor Messages
+        if (msg.type === 'executor') {
+            executorClient = ws;
+            console.log('Executor connected.');
+            
+            // If there is pending code, send it now
+            if (pendingCode) {
+                ws.send(JSON.stringify({ type: 'run', code: pendingCode }));
+                pendingCode = null;
+            }
+        }
+
+        // Handle Output from Executor (e.g., print results)
+        if (msg.type === 'output') {
+            // Broadcast to all connected browsers
+            for (const client of wss.clients) {
+                if (client.readyState === WebSocket.OPEN) {
+                    client.send(JSON.stringify({ type: 'log', data: msg.data }));
                 }
             }
         }
     });
 
     ws.on('close', () => {
-        clients.delete(ws);
-        console.log('Client disconnected. Total:', clients.size);
-    });
-
-    ws.on('error', (err) => {
-        console.error('WebSocket error:', err);
-        clients.delete(ws);
+        if (ws === executorClient) {
+            console.log('Executor disconnected.');
+            executorClient = null;
+        }
     });
 });
 
-// Render provides the PORT environment variable
 const PORT = process.env.PORT || 3000;
 server.listen(PORT, () => {
-    console.log(`Server is running on port ${PORT}`);
+    console.log(`Bridge running on port ${PORT}`);
 });
